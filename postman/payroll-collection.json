@@ -1,0 +1,1673 @@
+{
+  "info": {
+    "_postman_id": "b779ed98-7394-44b6-86a6-d01c4189f693",
+    "name": "Payroll System - Full Simulation",
+    "description": "End-to-end simulation of the Payroll System: multi-jurisdiction/multi-currency payroll, all three SalaryStrategy types, mid-month join proration, per-employee failure isolation, idempotent retry, retroactive compensation revision (arrears), and RBAC (self/role/401/403). Every payslip assertion recomputes the expected figures in JS from the same formulas as internal/domain/money.go, rather than hardcoding numbers.\n\nRun top-to-bottom (folders are ordered and causally dependent) against a FRESH database: `rm -f payroll.db && go run ./cmd/payroll`.\n\nCLI: `newman run postman/payroll-collection.json -e postman/payroll-environment.json`",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "function base64url(wordArray) {",
+          "    let s = CryptoJS.enc.Base64.stringify(wordArray);",
+          "    return s.replace(/=+$/, '').replace(/\\+/g, '-').replace(/\\//g, '_');",
+          "}",
+          "function mintJWT(sub, role, secret) {",
+          "    const header = { alg: \"HS256\", typ: \"JWT\" };",
+          "    const now = Math.floor(Date.now() / 1000);",
+          "    const payload = { sub: sub, role: role, iat: now, exp: now + 3600 };",
+          "    const encHeader = base64url(CryptoJS.enc.Utf8.parse(JSON.stringify(header)));",
+          "    const encPayload = base64url(CryptoJS.enc.Utf8.parse(JSON.stringify(payload)));",
+          "    const signingInput = encHeader + \".\" + encPayload;",
+          "    const signature = base64url(CryptoJS.HmacSHA256(signingInput, secret));",
+          "    return signingInput + \".\" + signature;",
+          "}",
+          "",
+          "const secret = pm.environment.get(\"jwt_secret\") || \"dev-secret-change-me\";",
+          "const hrActorId = pm.environment.get(\"hr_actor_id\") || \"hr-1\";",
+          "const token = mintJWT(hrActorId, \"HR_ADMIN\", secret);",
+          "pm.environment.set(\"hr_token\", token);",
+          "pm.request.headers.upsert({ key: \"Authorization\", value: \"Bearer \" + token });",
+          ""
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8099"
+    }
+  ],
+  "item": [
+    {
+      "name": "00 - Setup: Jurisdictions & Exchange Rates",
+      "item": [
+        {
+          "name": "Create Jurisdiction: US (USD)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const j = pm.response.json();",
+                  "pm.environment.set(\"us_jurisdiction_id\", j.id);",
+                  "pm.test(\"currency is USD\", () => pm.expect(j.currency).to.eql(\"USD\"));",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/jurisdictions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"United States\",\n  \"currency\": \"USD\",\n  \"taxBps\": 2000,\n  \"pfBps\": 1200,\n  \"insurancePremium\": {\n    \"amountMinor\": 5000,\n    \"currency\": \"USD\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create Jurisdiction: India (INR)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const j = pm.response.json();",
+                  "pm.environment.set(\"india_jurisdiction_id\", j.id);",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/jurisdictions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"India\",\n  \"currency\": \"INR\",\n  \"taxBps\": 1000,\n  \"pfBps\": 1200,\n  \"insurancePremium\": {\n    \"amountMinor\": 200000,\n    \"currency\": \"INR\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create Jurisdiction: Eurozone (EUR) - no rate set yet",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const j = pm.response.json();",
+                  "pm.environment.set(\"eurozone_jurisdiction_id\", j.id);",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/jurisdictions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Eurozone\",\n  \"currency\": \"EUR\",\n  \"taxBps\": 1500,\n  \"pfBps\": 1000,\n  \"insurancePremium\": {\n    \"amountMinor\": 3000,\n    \"currency\": \"EUR\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Set Exchange Rate USD -> INR (83.0)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"rate is 83.0\", () => pm.expect(r.rate).to.eql(83));",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/exchange-rates",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"from\": \"USD\",\n  \"to\": \"INR\",\n  \"rate\": 83.0,\n  \"effectiveDate\": \"2026-01-01\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "01 - Onboard Employees (all 3 SalaryStrategy types)",
+      "item": [
+        {
+          "name": "Create Employee: Alice",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const e = pm.response.json();",
+                  "pm.environment.set(\"alice_id\", e.id);",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/employees",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Alice\",\n  \"email\": \"alice@example.com\",\n  \"phone\": \"555-0100\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Onboard: Alice (FULL_TIME_SALARIED)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.environment.set(\"alice_record_id\", r.id);",
+                  "",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/employees/{{alice_id}}/employment-records",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"employeeType\": \"FULL_TIME_SALARIED\",\n  \"compensationBasis\": \"ANNUAL_SALARY\",\n  \"compensation\": {\n    \"amountMinor\": 12000000,\n    \"currency\": \"USD\"\n  },\n  \"jurisdictionId\": \"{{us_jurisdiction_id}}\",\n  \"effectiveDate\": \"2026-07-01\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create Employee: Dinesh",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const e = pm.response.json();",
+                  "pm.environment.set(\"dinesh_id\", e.id);",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/employees",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Dinesh\",\n  \"email\": \"dinesh@example.com\",\n  \"phone\": \"555-0100\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Onboard: Dinesh (FULL_TIME_SALARIED)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.environment.set(\"dinesh_record_id\", r.id);",
+                  "",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/employees/{{dinesh_id}}/employment-records",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"employeeType\": \"FULL_TIME_SALARIED\",\n  \"compensationBasis\": \"ANNUAL_SALARY\",\n  \"compensation\": {\n    \"amountMinor\": 10000000,\n    \"currency\": \"USD\"\n  },\n  \"jurisdictionId\": \"{{india_jurisdiction_id}}\",\n  \"effectiveDate\": \"2026-07-01\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create Employee: Priya",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const e = pm.response.json();",
+                  "pm.environment.set(\"priya_id\", e.id);",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/employees",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Priya\",\n  \"email\": \"priya@example.com\",\n  \"phone\": \"555-0100\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Onboard: Priya (HOURLY_CONTRACTOR)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.environment.set(\"priya_record_id\", r.id);",
+                  "",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/employees/{{priya_id}}/employment-records",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"employeeType\": \"HOURLY_CONTRACTOR\",\n  \"compensationBasis\": \"HOURLY_RATE\",\n  \"compensation\": {\n    \"amountMinor\": 5000,\n    \"currency\": \"USD\"\n  },\n  \"jurisdictionId\": \"{{us_jurisdiction_id}}\",\n  \"effectiveDate\": \"2026-07-01\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Submit Timesheet: Priya (period 1, 160 hours)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/employees/{{priya_id}}/timesheets/2026-07",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"hours\": 160\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create Employee: Rahul",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const e = pm.response.json();",
+                  "pm.environment.set(\"rahul_id\", e.id);",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/employees",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Rahul\",\n  \"email\": \"rahul@example.com\",\n  \"phone\": \"555-0100\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Onboard: Rahul (INTERN)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.environment.set(\"rahul_record_id\", r.id);",
+                  "",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/employees/{{rahul_id}}/employment-records",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"employeeType\": \"INTERN\",\n  \"compensationBasis\": \"STIPEND\",\n  \"compensation\": {\n    \"amountMinor\": 200000,\n    \"currency\": \"USD\"\n  },\n  \"jurisdictionId\": \"{{us_jurisdiction_id}}\",\n  \"effectiveDate\": \"2026-07-01\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create Employee: Erik",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const e = pm.response.json();",
+                  "pm.environment.set(\"erik_id\", e.id);",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/employees",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Erik\",\n  \"email\": \"erik@example.com\",\n  \"phone\": \"555-0100\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Onboard: Erik (FULL_TIME_SALARIED)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.environment.set(\"erik_record_id\", r.id);",
+                  "",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/employees/{{erik_id}}/employment-records",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"employeeType\": \"FULL_TIME_SALARIED\",\n  \"compensationBasis\": \"ANNUAL_SALARY\",\n  \"compensation\": {\n    \"amountMinor\": 9000000,\n    \"currency\": \"USD\"\n  },\n  \"jurisdictionId\": \"{{eurozone_jurisdiction_id}}\",\n  \"effectiveDate\": \"2026-07-01\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "02 - Reimbursements",
+      "item": [
+        {
+          "name": "Submit Reimbursement: Alice (period 1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"amount matches\", () => pm.expect(r.amount.amountMinor).to.eql(10000));",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/employees/{{alice_id}}/reimbursements",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": {\n    \"amountMinor\": 10000,\n    \"currency\": \"USD\"\n  },\n  \"category\": \"Travel\",\n  \"period\": \"2026-07\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Reimbursements: Alice (period 1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const list = pm.response.json();",
+                  "pm.test(\"exactly one reimbursement\", () => pm.expect(list.length).to.eql(1));",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/employees/{{alice_id}}/reimbursements?period=2026-07"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "03 - Payroll Run 1: golden path + failure isolation",
+      "item": [
+        {
+          "name": "Run Payroll: Period 1 (2026-07)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const run = pm.response.json();",
+                  "pm.environment.set(\"run1_id\", run.id);",
+                  "pm.test(\"status is PARTIALLY_FAILED (Erik has no USD->EUR rate yet)\",",
+                  "    () => pm.expect(run.status).to.eql(\"PARTIALLY_FAILED\"));",
+                  "const erik = run.entries.find(e => e.employeeId === pm.environment.get(\"erik_id\"));",
+                  "pm.test(\"Erik's entry is FAILED\", () => pm.expect(erik.status).to.eql(\"FAILED\"));",
+                  "pm.test(\"Erik's failureReason is non-empty\", () => pm.expect(erik.failureReason).to.not.be.empty);",
+                  "const alice = run.entries.find(e => e.employeeId === pm.environment.get(\"alice_id\"));",
+                  "pm.test(\"Alice's entry is SUCCESS despite Erik's failure (batch isolation)\",",
+                  "    () => pm.expect(alice.status).to.eql(\"SUCCESS\"));",
+                  "[\"dinesh_id\",\"priya_id\",\"rahul_id\"].forEach(v => {",
+                  "    const id = pm.environment.get(v);",
+                  "    const entry = run.entries.find(e => e.employeeId === id);",
+                  "    pm.test(v + \" entry is SUCCESS\", () => pm.expect(entry.status).to.eql(\"SUCCESS\"));",
+                  "});",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/payroll-runs",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"period\": \"2026-07\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Payslip: Alice (period 1) - golden path math",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Mirrors internal/domain/money.go exactly: ApplyBps truncates toward zero",
+                  "// (plain integer division, no float ever enters this path); MulFraction and",
+                  "// ConvertUsing round exactly once via Math.round, matching Go's math.Round",
+                  "// usage at the single point a prorated/converted amount becomes a new Money.",
+                  "function applyBps(amountMinor, bps) { return Math.trunc(amountMinor * bps / 10000); }",
+                  "function mulFraction(amountMinor, numerator, denominator) { return Math.round(amountMinor * numerator / denominator); }",
+                  "function convertUsing(amountMinor, rateMicros) { return Math.round(amountMinor * rateMicros / 1000000); }",
+                  "function daysBetween(startISO, endISO) {",
+                  "    const start = Date.parse(startISO + \"T00:00:00Z\");",
+                  "    const end = Date.parse(endISO + \"T00:00:00Z\");",
+                  "    return Math.round((end - start) / 86400000);",
+                  "}",
+                  "",
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
+                  "const p = pm.response.json();",
+                  "",
+                  "const periodDays = daysBetween(\"2026-07-01\", \"2026-08-01\");",
+                  "const segmentDays = daysBetween(\"2026-07-01\", \"2026-08-01\");",
+                  "let grossBase;",
+                  "grossBase = mulFraction(12000000, segmentDays, 12 * periodDays);",
+                  "const gross = convertUsing(grossBase, 1000000);",
+                  "const tax = applyBps(gross, 2000);",
+                  "const pf = applyBps(gross, 1200);",
+                  "const insurance = 5000;",
+                  "const reimbursement = 10000;",
+                  "const arrears = 0;",
+                  "const expectedNet = gross - tax - pf - insurance + reimbursement + arrears;",
+                  "",
+                  "const seg = p.segments[0];",
+                  "pm.test(\"gross matches computed expectation\", () => pm.expect(seg.gross.amountMinor).to.eql(gross));",
+                  "pm.test(\"tax line item matches\", () => pm.expect(seg.lineItems[0].amount.amountMinor).to.eql(tax));",
+                  "pm.test(\"PF line item matches\", () => pm.expect(seg.lineItems[1].amount.amountMinor).to.eql(pf));",
+                  "pm.test(\"insurance line item matches\", () => pm.expect(seg.lineItems[2].amount.amountMinor).to.eql(insurance));",
+                  "pm.test(\"reimbursement line item matches\", () => pm.expect(seg.lineItems[3].amount.amountMinor).to.eql(reimbursement));",
+                  "pm.test(\"arrears line item matches\", () => pm.expect(seg.lineItems[4].amount.amountMinor).to.eql(arrears));",
+                  "pm.test(\"net matches computed expectation\", () => pm.expect(p.net.amountMinor).to.eql(expectedNet));",
+                  "pm.test(\"payout currency is USD\", () => pm.expect(p.net.currency).to.eql(\"USD\"));",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/employees/{{alice_id}}/payslips/2026-07"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Payslip: Dinesh (period 1) - currency conversion USD->INR",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Mirrors internal/domain/money.go exactly: ApplyBps truncates toward zero",
+                  "// (plain integer division, no float ever enters this path); MulFraction and",
+                  "// ConvertUsing round exactly once via Math.round, matching Go's math.Round",
+                  "// usage at the single point a prorated/converted amount becomes a new Money.",
+                  "function applyBps(amountMinor, bps) { return Math.trunc(amountMinor * bps / 10000); }",
+                  "function mulFraction(amountMinor, numerator, denominator) { return Math.round(amountMinor * numerator / denominator); }",
+                  "function convertUsing(amountMinor, rateMicros) { return Math.round(amountMinor * rateMicros / 1000000); }",
+                  "function daysBetween(startISO, endISO) {",
+                  "    const start = Date.parse(startISO + \"T00:00:00Z\");",
+                  "    const end = Date.parse(endISO + \"T00:00:00Z\");",
+                  "    return Math.round((end - start) / 86400000);",
+                  "}",
+                  "",
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
+                  "const p = pm.response.json();",
+                  "",
+                  "const periodDays = daysBetween(\"2026-07-01\", \"2026-08-01\");",
+                  "const segmentDays = daysBetween(\"2026-07-01\", \"2026-08-01\");",
+                  "let grossBase;",
+                  "grossBase = mulFraction(10000000, segmentDays, 12 * periodDays);",
+                  "const gross = convertUsing(grossBase, 83000000);",
+                  "const tax = applyBps(gross, 1000);",
+                  "const pf = applyBps(gross, 1200);",
+                  "const insurance = 200000;",
+                  "const reimbursement = 0;",
+                  "const arrears = 0;",
+                  "const expectedNet = gross - tax - pf - insurance + reimbursement + arrears;",
+                  "",
+                  "const seg = p.segments[0];",
+                  "pm.test(\"gross matches computed expectation\", () => pm.expect(seg.gross.amountMinor).to.eql(gross));",
+                  "pm.test(\"tax line item matches\", () => pm.expect(seg.lineItems[0].amount.amountMinor).to.eql(tax));",
+                  "pm.test(\"PF line item matches\", () => pm.expect(seg.lineItems[1].amount.amountMinor).to.eql(pf));",
+                  "pm.test(\"insurance line item matches\", () => pm.expect(seg.lineItems[2].amount.amountMinor).to.eql(insurance));",
+                  "pm.test(\"reimbursement line item matches\", () => pm.expect(seg.lineItems[3].amount.amountMinor).to.eql(reimbursement));",
+                  "pm.test(\"arrears line item matches\", () => pm.expect(seg.lineItems[4].amount.amountMinor).to.eql(arrears));",
+                  "pm.test(\"net matches computed expectation\", () => pm.expect(p.net.amountMinor).to.eql(expectedNet));",
+                  "pm.test(\"payout currency is INR\", () => pm.expect(p.net.currency).to.eql(\"INR\"));",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/employees/{{dinesh_id}}/payslips/2026-07"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Payslip: Priya (period 1) - hourly rate x hours",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Mirrors internal/domain/money.go exactly: ApplyBps truncates toward zero",
+                  "// (plain integer division, no float ever enters this path); MulFraction and",
+                  "// ConvertUsing round exactly once via Math.round, matching Go's math.Round",
+                  "// usage at the single point a prorated/converted amount becomes a new Money.",
+                  "function applyBps(amountMinor, bps) { return Math.trunc(amountMinor * bps / 10000); }",
+                  "function mulFraction(amountMinor, numerator, denominator) { return Math.round(amountMinor * numerator / denominator); }",
+                  "function convertUsing(amountMinor, rateMicros) { return Math.round(amountMinor * rateMicros / 1000000); }",
+                  "function daysBetween(startISO, endISO) {",
+                  "    const start = Date.parse(startISO + \"T00:00:00Z\");",
+                  "    const end = Date.parse(endISO + \"T00:00:00Z\");",
+                  "    return Math.round((end - start) / 86400000);",
+                  "}",
+                  "",
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
+                  "const p = pm.response.json();",
+                  "",
+                  "const periodDays = daysBetween(\"2026-07-01\", \"2026-08-01\");",
+                  "const segmentDays = daysBetween(\"2026-07-01\", \"2026-08-01\");",
+                  "let grossBase;",
+                  "grossBase = Math.round(5000 * 160);",
+                  "const gross = convertUsing(grossBase, 1000000);",
+                  "const tax = applyBps(gross, 2000);",
+                  "const pf = applyBps(gross, 1200);",
+                  "const insurance = 5000;",
+                  "const reimbursement = 0;",
+                  "const arrears = 0;",
+                  "const expectedNet = gross - tax - pf - insurance + reimbursement + arrears;",
+                  "",
+                  "const seg = p.segments[0];",
+                  "pm.test(\"gross matches computed expectation\", () => pm.expect(seg.gross.amountMinor).to.eql(gross));",
+                  "pm.test(\"tax line item matches\", () => pm.expect(seg.lineItems[0].amount.amountMinor).to.eql(tax));",
+                  "pm.test(\"PF line item matches\", () => pm.expect(seg.lineItems[1].amount.amountMinor).to.eql(pf));",
+                  "pm.test(\"insurance line item matches\", () => pm.expect(seg.lineItems[2].amount.amountMinor).to.eql(insurance));",
+                  "pm.test(\"reimbursement line item matches\", () => pm.expect(seg.lineItems[3].amount.amountMinor).to.eql(reimbursement));",
+                  "pm.test(\"arrears line item matches\", () => pm.expect(seg.lineItems[4].amount.amountMinor).to.eql(arrears));",
+                  "pm.test(\"net matches computed expectation\", () => pm.expect(p.net.amountMinor).to.eql(expectedNet));",
+                  "pm.test(\"payout currency is USD\", () => pm.expect(p.net.currency).to.eql(\"USD\"));",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/employees/{{priya_id}}/payslips/2026-07"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Payslip: Rahul (period 1) - stipend basis",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Mirrors internal/domain/money.go exactly: ApplyBps truncates toward zero",
+                  "// (plain integer division, no float ever enters this path); MulFraction and",
+                  "// ConvertUsing round exactly once via Math.round, matching Go's math.Round",
+                  "// usage at the single point a prorated/converted amount becomes a new Money.",
+                  "function applyBps(amountMinor, bps) { return Math.trunc(amountMinor * bps / 10000); }",
+                  "function mulFraction(amountMinor, numerator, denominator) { return Math.round(amountMinor * numerator / denominator); }",
+                  "function convertUsing(amountMinor, rateMicros) { return Math.round(amountMinor * rateMicros / 1000000); }",
+                  "function daysBetween(startISO, endISO) {",
+                  "    const start = Date.parse(startISO + \"T00:00:00Z\");",
+                  "    const end = Date.parse(endISO + \"T00:00:00Z\");",
+                  "    return Math.round((end - start) / 86400000);",
+                  "}",
+                  "",
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
+                  "const p = pm.response.json();",
+                  "",
+                  "const periodDays = daysBetween(\"2026-07-01\", \"2026-08-01\");",
+                  "const segmentDays = daysBetween(\"2026-07-01\", \"2026-08-01\");",
+                  "let grossBase;",
+                  "grossBase = mulFraction(200000, segmentDays, periodDays);",
+                  "const gross = convertUsing(grossBase, 1000000);",
+                  "const tax = applyBps(gross, 2000);",
+                  "const pf = applyBps(gross, 1200);",
+                  "const insurance = 5000;",
+                  "const reimbursement = 0;",
+                  "const arrears = 0;",
+                  "const expectedNet = gross - tax - pf - insurance + reimbursement + arrears;",
+                  "",
+                  "const seg = p.segments[0];",
+                  "pm.test(\"gross matches computed expectation\", () => pm.expect(seg.gross.amountMinor).to.eql(gross));",
+                  "pm.test(\"tax line item matches\", () => pm.expect(seg.lineItems[0].amount.amountMinor).to.eql(tax));",
+                  "pm.test(\"PF line item matches\", () => pm.expect(seg.lineItems[1].amount.amountMinor).to.eql(pf));",
+                  "pm.test(\"insurance line item matches\", () => pm.expect(seg.lineItems[2].amount.amountMinor).to.eql(insurance));",
+                  "pm.test(\"reimbursement line item matches\", () => pm.expect(seg.lineItems[3].amount.amountMinor).to.eql(reimbursement));",
+                  "pm.test(\"arrears line item matches\", () => pm.expect(seg.lineItems[4].amount.amountMinor).to.eql(arrears));",
+                  "pm.test(\"net matches computed expectation\", () => pm.expect(p.net.amountMinor).to.eql(expectedNet));",
+                  "pm.test(\"payout currency is USD\", () => pm.expect(p.net.currency).to.eql(\"USD\"));",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/employees/{{rahul_id}}/payslips/2026-07"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Entry Status: Erik (period 1) - should be FAILED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const entry = pm.response.json();",
+                  "pm.test(\"status is FAILED\", () => pm.expect(entry.status).to.eql(\"FAILED\"));",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/payroll-runs/{{run1_id}}/entries/{{erik_id}}"
+          },
+          "response": []
+        }
+      ],
+      "description": "Erik has no USD->EUR rate yet, so his entry FAILS while everyone else SUCCEEDS in the same run - proves one employee's failure doesn't abort the batch."
+    },
+    {
+      "name": "04 - Fix & Retry: idempotent retry of a Failed entry",
+      "item": [
+        {
+          "name": "Set Exchange Rate USD -> EUR (0.92, backdated so July's lookup finds it)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/exchange-rates",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"from\": \"USD\",\n  \"to\": \"EUR\",\n  \"rate\": 0.92,\n  \"effectiveDate\": \"2026-01-01\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Retry Payroll Run 1 (Erik should now succeed)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const run = pm.response.json();",
+                  "pm.test(\"status is COMPLETED now\", () => pm.expect(run.status).to.eql(\"COMPLETED\"));",
+                  "const erik = run.entries.find(e => e.employeeId === pm.environment.get(\"erik_id\"));",
+                  "pm.test(\"Erik's entry is SUCCESS after retry\", () => pm.expect(erik.status).to.eql(\"SUCCESS\"));",
+                  "pm.test(\"Erik's attemptCount is 2 (reprocessed once)\", () => pm.expect(erik.attemptCount).to.eql(2));",
+                  "const alice = run.entries.find(e => e.employeeId === pm.environment.get(\"alice_id\"));",
+                  "pm.test(\"Alice's attemptCount is still 1 (Success entries untouched by retry)\",",
+                  "    () => pm.expect(alice.attemptCount).to.eql(1));",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{base_url}}/payroll-runs/{{run1_id}}/retry"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Payslip: Erik (period 1) - converted via USD->EUR after retry",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Mirrors internal/domain/money.go exactly: ApplyBps truncates toward zero",
+                  "// (plain integer division, no float ever enters this path); MulFraction and",
+                  "// ConvertUsing round exactly once via Math.round, matching Go's math.Round",
+                  "// usage at the single point a prorated/converted amount becomes a new Money.",
+                  "function applyBps(amountMinor, bps) { return Math.trunc(amountMinor * bps / 10000); }",
+                  "function mulFraction(amountMinor, numerator, denominator) { return Math.round(amountMinor * numerator / denominator); }",
+                  "function convertUsing(amountMinor, rateMicros) { return Math.round(amountMinor * rateMicros / 1000000); }",
+                  "function daysBetween(startISO, endISO) {",
+                  "    const start = Date.parse(startISO + \"T00:00:00Z\");",
+                  "    const end = Date.parse(endISO + \"T00:00:00Z\");",
+                  "    return Math.round((end - start) / 86400000);",
+                  "}",
+                  "",
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
+                  "const p = pm.response.json();",
+                  "",
+                  "const periodDays = daysBetween(\"2026-07-01\", \"2026-08-01\");",
+                  "const segmentDays = daysBetween(\"2026-07-01\", \"2026-08-01\");",
+                  "let grossBase;",
+                  "grossBase = mulFraction(9000000, segmentDays, 12 * periodDays);",
+                  "const gross = convertUsing(grossBase, 920000);",
+                  "const tax = applyBps(gross, 1500);",
+                  "const pf = applyBps(gross, 1000);",
+                  "const insurance = 3000;",
+                  "const reimbursement = 0;",
+                  "const arrears = 0;",
+                  "const expectedNet = gross - tax - pf - insurance + reimbursement + arrears;",
+                  "",
+                  "const seg = p.segments[0];",
+                  "pm.test(\"gross matches computed expectation\", () => pm.expect(seg.gross.amountMinor).to.eql(gross));",
+                  "pm.test(\"tax line item matches\", () => pm.expect(seg.lineItems[0].amount.amountMinor).to.eql(tax));",
+                  "pm.test(\"PF line item matches\", () => pm.expect(seg.lineItems[1].amount.amountMinor).to.eql(pf));",
+                  "pm.test(\"insurance line item matches\", () => pm.expect(seg.lineItems[2].amount.amountMinor).to.eql(insurance));",
+                  "pm.test(\"reimbursement line item matches\", () => pm.expect(seg.lineItems[3].amount.amountMinor).to.eql(reimbursement));",
+                  "pm.test(\"arrears line item matches\", () => pm.expect(seg.lineItems[4].amount.amountMinor).to.eql(arrears));",
+                  "pm.test(\"net matches computed expectation\", () => pm.expect(p.net.amountMinor).to.eql(expectedNet));",
+                  "pm.test(\"payout currency is EUR\", () => pm.expect(p.net.currency).to.eql(\"EUR\"));",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/employees/{{erik_id}}/payslips/2026-07"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "05 - Retroactive Compensation Revision (Arrears)",
+      "item": [
+        {
+          "name": "Revise Compensation: Alice (raise, effective mid-completed-period-1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.environment.set(\"alice_new_record_id\", r.id);",
+                  "pm.test(\"new compensation amount is 13,200,000\", () => pm.expect(r.compensation.amountMinor).to.eql(13200000));",
+                  "pm.test(\"new record starts 2026-07-16\", () => pm.expect(r.startDate).to.eql(\"2026-07-16\"));",
+                  "// Not directly observable via API here (no arrears endpoint) - the next",
+                  "// RunPayroll call (period 2, next request folder) will pay this out as an",
+                  "// \"Arrears Adjustment\" line item, which is where we assert the exact amount.",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/employees/{{alice_id}}/compensation-revisions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"compensationBasis\": \"ANNUAL_SALARY\",\n  \"compensation\": {\n    \"amountMinor\": 13200000,\n    \"currency\": \"USD\"\n  },\n  \"effectiveDate\": \"2026-07-16\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "06 - Period 2: mid-month proration + arrears payout",
+      "item": [
+        {
+          "name": "Create Employee: Bob (mid-month joiner)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "pm.environment.set(\"bob_id\", pm.response.json().id);",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/employees",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Bob MidJoiner\",\n  \"email\": \"bob@example.com\",\n  \"phone\": \"555-0200\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Onboard: Bob effective 2026-08-21 (11 of 31 days)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/employees/{{bob_id}}/employment-records",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"employeeType\": \"FULL_TIME_SALARIED\",\n  \"compensationBasis\": \"ANNUAL_SALARY\",\n  \"compensation\": {\n    \"amountMinor\": 12000000,\n    \"currency\": \"USD\"\n  },\n  \"jurisdictionId\": \"{{us_jurisdiction_id}}\",\n  \"effectiveDate\": \"2026-08-21\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Run Payroll: Period 2 (2026-08)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const run = pm.response.json();",
+                  "pm.environment.set(\"run2_id\", run.id);",
+                  "pm.test(\"status is COMPLETED\", () => pm.expect(run.status).to.eql(\"COMPLETED\"));",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/payroll-runs",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"period\": \"2026-08\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Payslip: Bob (period 2) - mid-month join proration",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Mirrors internal/domain/money.go exactly: ApplyBps truncates toward zero",
+                  "// (plain integer division, no float ever enters this path); MulFraction and",
+                  "// ConvertUsing round exactly once via Math.round, matching Go's math.Round",
+                  "// usage at the single point a prorated/converted amount becomes a new Money.",
+                  "function applyBps(amountMinor, bps) { return Math.trunc(amountMinor * bps / 10000); }",
+                  "function mulFraction(amountMinor, numerator, denominator) { return Math.round(amountMinor * numerator / denominator); }",
+                  "function convertUsing(amountMinor, rateMicros) { return Math.round(amountMinor * rateMicros / 1000000); }",
+                  "function daysBetween(startISO, endISO) {",
+                  "    const start = Date.parse(startISO + \"T00:00:00Z\");",
+                  "    const end = Date.parse(endISO + \"T00:00:00Z\");",
+                  "    return Math.round((end - start) / 86400000);",
+                  "}",
+                  "",
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
+                  "const p = pm.response.json();",
+                  "",
+                  "const periodDays = daysBetween(\"2026-08-01\", \"2026-09-01\");",
+                  "const segmentDays = daysBetween(\"2026-08-21\", \"2026-09-01\");",
+                  "let grossBase;",
+                  "grossBase = mulFraction(12000000, segmentDays, 12 * periodDays);",
+                  "const gross = convertUsing(grossBase, 1000000);",
+                  "const tax = applyBps(gross, 2000);",
+                  "const pf = applyBps(gross, 1200);",
+                  "const insurance = 5000;",
+                  "const reimbursement = 0;",
+                  "const arrears = 0;",
+                  "const expectedNet = gross - tax - pf - insurance + reimbursement + arrears;",
+                  "",
+                  "const seg = p.segments[0];",
+                  "pm.test(\"gross matches computed expectation\", () => pm.expect(seg.gross.amountMinor).to.eql(gross));",
+                  "pm.test(\"tax line item matches\", () => pm.expect(seg.lineItems[0].amount.amountMinor).to.eql(tax));",
+                  "pm.test(\"PF line item matches\", () => pm.expect(seg.lineItems[1].amount.amountMinor).to.eql(pf));",
+                  "pm.test(\"insurance line item matches\", () => pm.expect(seg.lineItems[2].amount.amountMinor).to.eql(insurance));",
+                  "pm.test(\"reimbursement line item matches\", () => pm.expect(seg.lineItems[3].amount.amountMinor).to.eql(reimbursement));",
+                  "pm.test(\"arrears line item matches\", () => pm.expect(seg.lineItems[4].amount.amountMinor).to.eql(arrears));",
+                  "pm.test(\"net matches computed expectation\", () => pm.expect(p.net.amountMinor).to.eql(expectedNet));",
+                  "pm.test(\"payout currency is USD\", () => pm.expect(p.net.currency).to.eql(\"USD\"));",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/employees/{{bob_id}}/payslips/2026-08"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Payslip: Alice (period 2) - raised salary + arrears payout",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Mirrors internal/domain/money.go exactly: ApplyBps truncates toward zero",
+                  "// (plain integer division, no float ever enters this path); MulFraction and",
+                  "// ConvertUsing round exactly once via Math.round, matching Go's math.Round",
+                  "// usage at the single point a prorated/converted amount becomes a new Money.",
+                  "function applyBps(amountMinor, bps) { return Math.trunc(amountMinor * bps / 10000); }",
+                  "function mulFraction(amountMinor, numerator, denominator) { return Math.round(amountMinor * numerator / denominator); }",
+                  "function convertUsing(amountMinor, rateMicros) { return Math.round(amountMinor * rateMicros / 1000000); }",
+                  "function daysBetween(startISO, endISO) {",
+                  "    const start = Date.parse(startISO + \"T00:00:00Z\");",
+                  "    const end = Date.parse(endISO + \"T00:00:00Z\");",
+                  "    return Math.round((end - start) / 86400000);",
+                  "}",
+                  "",
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const p = pm.response.json();",
+                  "",
+                  "// Full August month at the NEW (raised) annual salary of 13,200,000.",
+                  "const periodDays = daysBetween(\"2026-08-01\", \"2026-09-01\");",
+                  "const grossBase = mulFraction(13200000, periodDays, 12 * periodDays); // full month => amount/12",
+                  "const gross = convertUsing(grossBase, 1000000);",
+                  "const tax = applyBps(gross, 2000);",
+                  "const pf = applyBps(gross, 1200);",
+                  "const insurance = 5000;",
+                  "",
+                  "// Arrears formula (AnnualSalary basis divides the delta by 12 first, same",
+                  "// convention as FullTimeSalariedStrategy): delta over the remaining days of",
+                  "// the ALREADY-COMPLETED July period the revision fell inside.",
+                  "const delta = 13200000 - 12000000;",
+                  "const julyDays = daysBetween(\"2026-07-01\", \"2026-08-01\");",
+                  "const remainingJulyDays = daysBetween(\"2026-07-16\", \"2026-08-01\");",
+                  "const arrears = mulFraction(delta, remainingJulyDays, 12 * julyDays);",
+                  "",
+                  "const expectedNet = gross - tax - pf - insurance + 0 + arrears;",
+                  "",
+                  "const seg = p.segments[0];",
+                  "pm.test(\"gross reflects the raised salary\", () => pm.expect(seg.gross.amountMinor).to.eql(gross));",
+                  "pm.test(\"arrears line item pays out the pending adjustment\",",
+                  "    () => pm.expect(seg.lineItems[4].amount.amountMinor).to.eql(arrears));",
+                  "pm.test(\"arrears amount is non-zero\", () => pm.expect(arrears).to.be.above(0));",
+                  "pm.test(\"net matches computed expectation (raise + arrears)\", () => pm.expect(p.net.amountMinor).to.eql(expectedNet));",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/employees/{{alice_id}}/payslips/2026-08"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "07 - Access Control (401 / 403 / self-access)",
+      "item": [
+        {
+          "name": "No token -> 401",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.request.headers.remove('Authorization');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"401 Unauthorized\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/jurisdictions/{{us_jurisdiction_id}}"
+          },
+          "response": []
+        },
+        {
+          "name": "Employee self-access to own payslip -> 200",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function base64url(wordArray) {",
+                  "    let s = CryptoJS.enc.Base64.stringify(wordArray);",
+                  "    return s.replace(/=+$/, '').replace(/\\+/g, '-').replace(/\\//g, '_');",
+                  "}",
+                  "function mintJWT(sub, role, secret) {",
+                  "    const header = { alg: \"HS256\", typ: \"JWT\" };",
+                  "    const now = Math.floor(Date.now() / 1000);",
+                  "    const payload = { sub: sub, role: role, iat: now, exp: now + 3600 };",
+                  "    const encHeader = base64url(CryptoJS.enc.Utf8.parse(JSON.stringify(header)));",
+                  "    const encPayload = base64url(CryptoJS.enc.Utf8.parse(JSON.stringify(payload)));",
+                  "    const signingInput = encHeader + \".\" + encPayload;",
+                  "    const signature = base64url(CryptoJS.HmacSHA256(signingInput, secret));",
+                  "    return signingInput + \".\" + signature;",
+                  "}",
+                  "",
+                  "const secret = pm.environment.get(\"jwt_secret\") || \"dev-secret-change-me\";",
+                  "const sub = pm.environment.get(\"alice_id\");",
+                  "const token = mintJWT(sub, \"EMPLOYEE\", secret);",
+                  "pm.request.headers.upsert({ key: \"Authorization\", value: \"Bearer \" + token });",
+                  ""
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK (self access allowed)\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/employees/{{alice_id}}/payslips/2026-07"
+          },
+          "response": []
+        },
+        {
+          "name": "Employee cross-access to another's payslip -> 403",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function base64url(wordArray) {",
+                  "    let s = CryptoJS.enc.Base64.stringify(wordArray);",
+                  "    return s.replace(/=+$/, '').replace(/\\+/g, '-').replace(/\\//g, '_');",
+                  "}",
+                  "function mintJWT(sub, role, secret) {",
+                  "    const header = { alg: \"HS256\", typ: \"JWT\" };",
+                  "    const now = Math.floor(Date.now() / 1000);",
+                  "    const payload = { sub: sub, role: role, iat: now, exp: now + 3600 };",
+                  "    const encHeader = base64url(CryptoJS.enc.Utf8.parse(JSON.stringify(header)));",
+                  "    const encPayload = base64url(CryptoJS.enc.Utf8.parse(JSON.stringify(payload)));",
+                  "    const signingInput = encHeader + \".\" + encPayload;",
+                  "    const signature = base64url(CryptoJS.HmacSHA256(signingInput, secret));",
+                  "    return signingInput + \".\" + signature;",
+                  "}",
+                  "",
+                  "const secret = pm.environment.get(\"jwt_secret\") || \"dev-secret-change-me\";",
+                  "const sub = pm.environment.get(\"dinesh_id\");",
+                  "const token = mintJWT(sub, \"EMPLOYEE\", secret);",
+                  "pm.request.headers.upsert({ key: \"Authorization\", value: \"Bearer \" + token });",
+                  ""
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"403 Forbidden (cross-employee access denied)\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/employees/{{alice_id}}/payslips/2026-07"
+          },
+          "response": []
+        },
+        {
+          "name": "Non-admin employee attempting an admin action -> 403",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function base64url(wordArray) {",
+                  "    let s = CryptoJS.enc.Base64.stringify(wordArray);",
+                  "    return s.replace(/=+$/, '').replace(/\\+/g, '-').replace(/\\//g, '_');",
+                  "}",
+                  "function mintJWT(sub, role, secret) {",
+                  "    const header = { alg: \"HS256\", typ: \"JWT\" };",
+                  "    const now = Math.floor(Date.now() / 1000);",
+                  "    const payload = { sub: sub, role: role, iat: now, exp: now + 3600 };",
+                  "    const encHeader = base64url(CryptoJS.enc.Utf8.parse(JSON.stringify(header)));",
+                  "    const encPayload = base64url(CryptoJS.enc.Utf8.parse(JSON.stringify(payload)));",
+                  "    const signingInput = encHeader + \".\" + encPayload;",
+                  "    const signature = base64url(CryptoJS.HmacSHA256(signingInput, secret));",
+                  "    return signingInput + \".\" + signature;",
+                  "}",
+                  "",
+                  "const secret = pm.environment.get(\"jwt_secret\") || \"dev-secret-change-me\";",
+                  "const sub = pm.environment.get(\"alice_id\");",
+                  "const token = mintJWT(sub, \"EMPLOYEE\", secret);",
+                  "pm.request.headers.upsert({ key: \"Authorization\", value: \"Bearer \" + token });",
+                  ""
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"403 Forbidden (EMPLOYEE role cannot create a jurisdiction)\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/jurisdictions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Nope\",\n  \"currency\": \"USD\",\n  \"taxBps\": 0,\n  \"pfBps\": 0,\n  \"insurancePremium\": {\n    \"amountMinor\": 0,\n    \"currency\": \"USD\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "08 - Idempotency: re-running an already-Completed run",
+      "item": [
+        {
+          "name": "Run Payroll: Period 1 again -> returns the SAME run, not a duplicate",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"201 (route always creates-or-returns)\", () => pm.response.to.have.status(201));",
+                  "const run = pm.response.json();",
+                  "pm.test(\"same run id as before\", () => pm.expect(run.id).to.eql(pm.environment.get(\"run1_id\")));",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/payroll-runs",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"period\": \"2026-07\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Retry Payroll Run 1 again -> fully-Success run is untouched",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "",
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const run = pm.response.json();",
+                  "pm.test(\"still COMPLETED\", () => pm.expect(run.status).to.eql(\"COMPLETED\"));",
+                  "const erik = run.entries.find(e => e.employeeId === pm.environment.get(\"erik_id\"));",
+                  "pm.test(\"Erik's attemptCount unchanged at 2 (no entries left to reprocess)\",",
+                  "    () => pm.expect(erik.attemptCount).to.eql(2));",
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{base_url}}/payroll-runs/{{run1_id}}/retry"
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

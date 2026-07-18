@@ -1,0 +1,25 @@
+{
+  "id": "02d6cab2-f52b-4d47-8ca8-cfcf7a78fd27",
+  "name": "Payroll System - Local",
+  "values": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8099",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "jwt_secret",
+      "value": "dev-secret-change-me",
+      "type": "secret",
+      "enabled": true
+    },
+    {
+      "key": "hr_actor_id",
+      "value": "hr-1",
+      "type": "default",
+      "enabled": true
+    }
+  ],
+  "_postman_variable_scope": "environment"
+}
