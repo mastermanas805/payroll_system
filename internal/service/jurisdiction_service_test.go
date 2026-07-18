@@ -9,28 +9,28 @@ import (
 	"payroll_system/internal/domain"
 )
 
-// fakeJurisdictionRepository is a hand-rolled in-memory fake.
-type fakeJurisdictionRepository struct {
+// esFakeJurisdictionRepository is a hand-rolled in-memory fake.
+type esFakeJurisdictionRepository struct {
 	byID map[string]*domain.Jurisdiction
 }
 
-func newFakeJurisdictionRepository() *fakeJurisdictionRepository {
-	return &fakeJurisdictionRepository{byID: map[string]*domain.Jurisdiction{}}
+func newEsFakeJurisdictionRepository() *esFakeJurisdictionRepository {
+	return &esFakeJurisdictionRepository{byID: map[string]*domain.Jurisdiction{}}
 }
 
-func (f *fakeJurisdictionRepository) Save(ctx context.Context, j *domain.Jurisdiction) error {
+func (f *esFakeJurisdictionRepository) Save(ctx context.Context, j *domain.Jurisdiction) error {
 	cp := *j
 	f.byID[j.ID] = &cp
 	return nil
 }
 
-func (f *fakeJurisdictionRepository) Update(ctx context.Context, j *domain.Jurisdiction) error {
+func (f *esFakeJurisdictionRepository) Update(ctx context.Context, j *domain.Jurisdiction) error {
 	cp := *j
 	f.byID[j.ID] = &cp
 	return nil
 }
 
-func (f *fakeJurisdictionRepository) FindByID(ctx context.Context, jurisdictionID string) (*domain.Jurisdiction, error) {
+func (f *esFakeJurisdictionRepository) FindByID(ctx context.Context, jurisdictionID string) (*domain.Jurisdiction, error) {
 	j, ok := f.byID[jurisdictionID]
 	if !ok {
 		return nil, nil
@@ -39,18 +39,18 @@ func (f *fakeJurisdictionRepository) FindByID(ctx context.Context, jurisdictionI
 	return &cp, nil
 }
 
-// fakeExchangeRateRepository picks the latest EffectiveDate not after asOf,
+// esFakeExchangeRateRepository picks the latest EffectiveDate not after asOf,
 // mirroring a versioned "as-of" lookup.
-type fakeExchangeRateRepository struct {
+type esFakeExchangeRateRepository struct {
 	rates []domain.ExchangeRate
 }
 
-func (f *fakeExchangeRateRepository) Save(ctx context.Context, r *domain.ExchangeRate) error {
+func (f *esFakeExchangeRateRepository) Save(ctx context.Context, r *domain.ExchangeRate) error {
 	f.rates = append(f.rates, *r)
 	return nil
 }
 
-func (f *fakeExchangeRateRepository) FindRate(ctx context.Context, from, to domain.Currency, asOf time.Time) (*domain.ExchangeRate, error) {
+func (f *esFakeExchangeRateRepository) FindRate(ctx context.Context, from, to domain.Currency, asOf time.Time) (*domain.ExchangeRate, error) {
 	var best *domain.ExchangeRate
 	for i := range f.rates {
 		r := f.rates[i]
@@ -71,9 +71,9 @@ func (f *fakeExchangeRateRepository) FindRate(ctx context.Context, from, to doma
 	return best, nil
 }
 
-func newJurisdictionHarness() (JurisdictionService, *fakeJurisdictionRepository, *fakeExchangeRateRepository) {
-	jurisdictions := newFakeJurisdictionRepository()
-	rates := &fakeExchangeRateRepository{}
+func newJurisdictionHarness() (JurisdictionService, *esFakeJurisdictionRepository, *esFakeExchangeRateRepository) {
+	jurisdictions := newEsFakeJurisdictionRepository()
+	rates := &esFakeExchangeRateRepository{}
 	return NewJurisdictionService(jurisdictions, rates), jurisdictions, rates
 }
 

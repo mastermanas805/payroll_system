@@ -8,31 +8,31 @@ import (
 	"payroll_system/internal/domain"
 )
 
-// fakeTimesheetRepository models the "Save is an upsert" contract from the
+// esFakeTimesheetRepository models the "Save is an upsert" contract from the
 // TimesheetRepository doc comment: a second Save for the same
 // employee+period key replaces the first rather than adding a new row.
-type fakeTimesheetRepository struct {
+type esFakeTimesheetRepository struct {
 	byKey     map[string]*domain.Timesheet
 	saveCalls int
 }
 
-func newFakeTimesheetRepository() *fakeTimesheetRepository {
-	return &fakeTimesheetRepository{byKey: map[string]*domain.Timesheet{}}
+func newEsFakeTimesheetRepository() *esFakeTimesheetRepository {
+	return &esFakeTimesheetRepository{byKey: map[string]*domain.Timesheet{}}
 }
 
-func timesheetKey(employeeID string, period domain.PayPeriod) string {
+func esTimesheetKey(employeeID string, period domain.PayPeriod) string {
 	return employeeID + "|" + period.Key()
 }
 
-func (f *fakeTimesheetRepository) Save(ctx context.Context, ts *domain.Timesheet) error {
+func (f *esFakeTimesheetRepository) Save(ctx context.Context, ts *domain.Timesheet) error {
 	f.saveCalls++
 	cp := *ts
-	f.byKey[timesheetKey(ts.EmployeeID, ts.Period)] = &cp
+	f.byKey[esTimesheetKey(ts.EmployeeID, ts.Period)] = &cp
 	return nil
 }
 
-func (f *fakeTimesheetRepository) FindByEmployeeAndPeriod(ctx context.Context, employeeID string, period domain.PayPeriod) (*domain.Timesheet, error) {
-	ts, ok := f.byKey[timesheetKey(employeeID, period)]
+func (f *esFakeTimesheetRepository) FindByEmployeeAndPeriod(ctx context.Context, employeeID string, period domain.PayPeriod) (*domain.Timesheet, error) {
+	ts, ok := f.byKey[esTimesheetKey(employeeID, period)]
 	if !ok {
 		return nil, nil
 	}
@@ -41,8 +41,8 @@ func (f *fakeTimesheetRepository) FindByEmployeeAndPeriod(ctx context.Context, e
 }
 
 func TestSubmitHours_BuildsAndSavesTimesheet(t *testing.T) {
-	timesheets := newFakeTimesheetRepository()
-	clk := fakeClock{now: utcDate(2026, 7, 18)}
+	timesheets := newEsFakeTimesheetRepository()
+	clk := esFakeClock{now: utcDate(2026, 7, 18)}
 	svc := NewTimesheetService(timesheets, clk)
 
 	period := domain.PayPeriod{Month: 7, Year: 2026, Start: utcDate(2026, 7, 1), End: utcDate(2026, 8, 1)}
@@ -69,8 +69,8 @@ func TestSubmitHours_BuildsAndSavesTimesheet(t *testing.T) {
 }
 
 func TestSubmitHours_SecondSubmissionReplacesFirst(t *testing.T) {
-	timesheets := newFakeTimesheetRepository()
-	clk := fakeClock{now: utcDate(2026, 7, 18)}
+	timesheets := newEsFakeTimesheetRepository()
+	clk := esFakeClock{now: utcDate(2026, 7, 18)}
 	svc := NewTimesheetService(timesheets, clk)
 	period := domain.PayPeriod{Month: 7, Year: 2026, Start: utcDate(2026, 7, 1), End: utcDate(2026, 8, 1)}
 
@@ -98,8 +98,8 @@ func TestSubmitHours_SecondSubmissionReplacesFirst(t *testing.T) {
 }
 
 func TestGetHours_NotFound(t *testing.T) {
-	timesheets := newFakeTimesheetRepository()
-	svc := NewTimesheetService(timesheets, fakeClock{now: utcDate(2026, 7, 18)})
+	timesheets := newEsFakeTimesheetRepository()
+	svc := NewTimesheetService(timesheets, esFakeClock{now: utcDate(2026, 7, 18)})
 	period := domain.PayPeriod{Month: 7, Year: 2026, Start: utcDate(2026, 7, 1), End: utcDate(2026, 8, 1)}
 
 	_, err := svc.GetHours(context.Background(), "no-such-employee", period)

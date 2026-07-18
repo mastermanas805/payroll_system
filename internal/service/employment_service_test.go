@@ -11,34 +11,34 @@ import (
 
 // ---- shared test doubles ----
 
-type fakeClock struct {
+type esFakeClock struct {
 	now time.Time
 }
 
-func (c fakeClock) Now() time.Time { return c.now }
+func (c esFakeClock) Now() time.Time { return c.now }
 
 func utcDate(y int, m time.Month, d int) time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
 
-// ---- fakeEmployeeRepository ----
+// ---- esFakeEmployeeRepository ----
 
-type fakeEmployeeRepository struct {
+type esFakeEmployeeRepository struct {
 	employees map[string]domain.Employee
 	saveCalls int
 }
 
-func newFakeEmployeeRepository() *fakeEmployeeRepository {
-	return &fakeEmployeeRepository{employees: map[string]domain.Employee{}}
+func newEsFakeEmployeeRepository() *esFakeEmployeeRepository {
+	return &esFakeEmployeeRepository{employees: map[string]domain.Employee{}}
 }
 
-func (f *fakeEmployeeRepository) Save(ctx context.Context, e *domain.Employee) error {
+func (f *esFakeEmployeeRepository) Save(ctx context.Context, e *domain.Employee) error {
 	f.saveCalls++
 	f.employees[e.ID] = *e
 	return nil
 }
 
-func (f *fakeEmployeeRepository) FindByID(ctx context.Context, employeeID string) (*domain.Employee, error) {
+func (f *esFakeEmployeeRepository) FindByID(ctx context.Context, employeeID string) (*domain.Employee, error) {
 	e, ok := f.employees[employeeID]
 	if !ok {
 		return nil, nil
@@ -47,7 +47,7 @@ func (f *fakeEmployeeRepository) FindByID(ctx context.Context, employeeID string
 	return &cp, nil
 }
 
-func (f *fakeEmployeeRepository) FindAll(ctx context.Context) ([]domain.Employee, error) {
+func (f *esFakeEmployeeRepository) FindAll(ctx context.Context) ([]domain.Employee, error) {
 	out := make([]domain.Employee, 0, len(f.employees))
 	for _, e := range f.employees {
 		out = append(out, e)
@@ -55,11 +55,11 @@ func (f *fakeEmployeeRepository) FindAll(ctx context.Context) ([]domain.Employee
 	return out, nil
 }
 
-func (f *fakeEmployeeRepository) totalCalls() int { return f.saveCalls }
+func (f *esFakeEmployeeRepository) totalCalls() int { return f.saveCalls }
 
-// ---- fakeEmploymentRecordRepository ----
+// ---- esFakeEmploymentRecordRepository ----
 
-type fakeEmploymentRecordRepository struct {
+type esFakeEmploymentRecordRepository struct {
 	records map[string]*domain.EmploymentRecord
 
 	saveCalls           int
@@ -69,25 +69,25 @@ type fakeEmploymentRecordRepository struct {
 	findOverlappingCall int
 }
 
-func newFakeEmploymentRecordRepository() *fakeEmploymentRecordRepository {
-	return &fakeEmploymentRecordRepository{records: map[string]*domain.EmploymentRecord{}}
+func newEsFakeEmploymentRecordRepository() *esFakeEmploymentRecordRepository {
+	return &esFakeEmploymentRecordRepository{records: map[string]*domain.EmploymentRecord{}}
 }
 
-func (f *fakeEmploymentRecordRepository) Save(ctx context.Context, r *domain.EmploymentRecord) error {
+func (f *esFakeEmploymentRecordRepository) Save(ctx context.Context, r *domain.EmploymentRecord) error {
 	f.saveCalls++
 	cp := *r
 	f.records[r.ID] = &cp
 	return nil
 }
 
-func (f *fakeEmploymentRecordRepository) Update(ctx context.Context, r *domain.EmploymentRecord) error {
+func (f *esFakeEmploymentRecordRepository) Update(ctx context.Context, r *domain.EmploymentRecord) error {
 	f.updateCalls++
 	cp := *r
 	f.records[r.ID] = &cp
 	return nil
 }
 
-func (f *fakeEmploymentRecordRepository) FindCurrent(ctx context.Context, employeeID string) (*domain.EmploymentRecord, error) {
+func (f *esFakeEmploymentRecordRepository) FindCurrent(ctx context.Context, employeeID string) (*domain.EmploymentRecord, error) {
 	f.findCurrentCalls++
 	for _, r := range f.records {
 		if r.EmployeeID == employeeID && r.IsActive() {
@@ -98,7 +98,7 @@ func (f *fakeEmploymentRecordRepository) FindCurrent(ctx context.Context, employ
 	return nil, nil
 }
 
-func (f *fakeEmploymentRecordRepository) FindHistory(ctx context.Context, employeeID string) ([]domain.EmploymentRecord, error) {
+func (f *esFakeEmploymentRecordRepository) FindHistory(ctx context.Context, employeeID string) ([]domain.EmploymentRecord, error) {
 	f.findHistoryCalls++
 	var out []domain.EmploymentRecord
 	for _, r := range f.records {
@@ -109,7 +109,7 @@ func (f *fakeEmploymentRecordRepository) FindHistory(ctx context.Context, employ
 	return out, nil
 }
 
-func (f *fakeEmploymentRecordRepository) FindOverlapping(ctx context.Context, employeeID string, period domain.PayPeriod) ([]domain.EmploymentRecord, error) {
+func (f *esFakeEmploymentRecordRepository) FindOverlapping(ctx context.Context, employeeID string, period domain.PayPeriod) ([]domain.EmploymentRecord, error) {
 	f.findOverlappingCall++
 	var out []domain.EmploymentRecord
 	for _, r := range f.records {
@@ -120,41 +120,41 @@ func (f *fakeEmploymentRecordRepository) FindOverlapping(ctx context.Context, em
 	return out, nil
 }
 
-func (f *fakeEmploymentRecordRepository) totalCalls() int {
+func (f *esFakeEmploymentRecordRepository) totalCalls() int {
 	return f.saveCalls + f.updateCalls + f.findCurrentCalls + f.findHistoryCalls + f.findOverlappingCall
 }
 
-// ---- fakePayrollRepository ----
+// ---- esFakePayrollRepository ----
 
-type fakePayrollRepository struct {
+type esFakePayrollRepository struct {
 	lockHeld    bool
 	runByPeriod map[string]*domain.PayrollRun
 
 	calls []string
 }
 
-func newFakePayrollRepository() *fakePayrollRepository {
-	return &fakePayrollRepository{runByPeriod: map[string]*domain.PayrollRun{}}
+func newEsFakePayrollRepository() *esFakePayrollRepository {
+	return &esFakePayrollRepository{runByPeriod: map[string]*domain.PayrollRun{}}
 }
 
-func (f *fakePayrollRepository) SaveRun(ctx context.Context, run *domain.PayrollRun) error {
+func (f *esFakePayrollRepository) SaveRun(ctx context.Context, run *domain.PayrollRun) error {
 	f.calls = append(f.calls, "SaveRun")
 	cp := *run
 	f.runByPeriod[run.Period.Key()] = &cp
 	return nil
 }
 
-func (f *fakePayrollRepository) SaveEntry(ctx context.Context, runID string, entry *domain.PayrollEntry) error {
+func (f *esFakePayrollRepository) SaveEntry(ctx context.Context, runID string, entry *domain.PayrollEntry) error {
 	f.calls = append(f.calls, "SaveEntry")
 	return nil
 }
 
-func (f *fakePayrollRepository) LoadRun(ctx context.Context, runID string) (*domain.PayrollRun, error) {
+func (f *esFakePayrollRepository) LoadRun(ctx context.Context, runID string) (*domain.PayrollRun, error) {
 	f.calls = append(f.calls, "LoadRun")
 	return nil, nil
 }
 
-func (f *fakePayrollRepository) FindByPeriod(ctx context.Context, period domain.PayPeriod) (*domain.PayrollRun, error) {
+func (f *esFakePayrollRepository) FindByPeriod(ctx context.Context, period domain.PayPeriod) (*domain.PayrollRun, error) {
 	f.calls = append(f.calls, "FindByPeriod")
 	run, ok := f.runByPeriod[period.Key()]
 	if !ok {
@@ -163,17 +163,17 @@ func (f *fakePayrollRepository) FindByPeriod(ctx context.Context, period domain.
 	return run, nil
 }
 
-func (f *fakePayrollRepository) AcquireRunLock(ctx context.Context, runID string) error {
+func (f *esFakePayrollRepository) AcquireRunLock(ctx context.Context, runID string) error {
 	f.calls = append(f.calls, "AcquireRunLock")
 	return nil
 }
 
-func (f *fakePayrollRepository) ReleaseRunLock(ctx context.Context, runID string) error {
+func (f *esFakePayrollRepository) ReleaseRunLock(ctx context.Context, runID string) error {
 	f.calls = append(f.calls, "ReleaseRunLock")
 	return nil
 }
 
-func (f *fakePayrollRepository) IsRunLockHeld(ctx context.Context) (bool, error) {
+func (f *esFakePayrollRepository) IsRunLockHeld(ctx context.Context) (bool, error) {
 	f.calls = append(f.calls, "IsRunLockHeld")
 	return f.lockHeld, nil
 }
@@ -215,18 +215,18 @@ func (f *fakeArrearsAdjustmentRepository) totalCalls() int {
 
 type employmentHarness struct {
 	svc       EmploymentService
-	employees *fakeEmployeeRepository
-	records   *fakeEmploymentRecordRepository
-	payroll   *fakePayrollRepository
+	employees *esFakeEmployeeRepository
+	records   *esFakeEmploymentRecordRepository
+	payroll   *esFakePayrollRepository
 	arrears   *fakeArrearsAdjustmentRepository
 }
 
 func newEmploymentHarness() *employmentHarness {
-	employees := newFakeEmployeeRepository()
-	records := newFakeEmploymentRecordRepository()
-	payroll := newFakePayrollRepository()
+	employees := newEsFakeEmployeeRepository()
+	records := newEsFakeEmploymentRecordRepository()
+	payroll := newEsFakePayrollRepository()
 	arrears := &fakeArrearsAdjustmentRepository{}
-	clk := fakeClock{now: utcDate(2026, 7, 18)}
+	clk := esFakeClock{now: utcDate(2026, 7, 18)}
 	svc := NewEmploymentService(employees, records, payroll, arrears, clk)
 	return &employmentHarness{svc: svc, employees: employees, records: records, payroll: payroll, arrears: arrears}
 }
