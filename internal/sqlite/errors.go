@@ -39,6 +39,15 @@ func mapSQLiteError(err error) error {
 		if code == sqlite3.SQLITE_CONSTRAINT_UNIQUE || code == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY {
 			return domain.ErrAlreadyExists
 		}
+		// A FOREIGN KEY violation means the caller referenced an ID that
+		// doesn't exist (e.g. onboarding an employee against a
+		// jurisdictionID that was never created) — that's a "not found"
+		// on the referenced row, not a duplicate. Checked before the
+		// generic masked fallback below, since both share the primary
+		// SQLITE_CONSTRAINT code and would otherwise be indistinguishable.
+		if code == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY {
+			return domain.ErrNotFound
+		}
 		if code&0xff == sqlite3.SQLITE_CONSTRAINT {
 			return domain.ErrAlreadyExists
 		}
@@ -49,6 +58,9 @@ func mapSQLiteError(err error) error {
 	// unwrap it), still recognize the well-known SQLite error text so a
 	// duplicate-key insert doesn't leak a raw driver error to callers.
 	msg := err.Error()
+	if strings.Contains(msg, "FOREIGN KEY constraint failed") {
+		return domain.ErrNotFound
+	}
 	if strings.Contains(msg, "UNIQUE constraint failed") || strings.Contains(msg, "PRIMARY KEY constraint failed") {
 		return domain.ErrAlreadyExists
 	}
