@@ -33,7 +33,25 @@ func NewTxManager(db *sql.DB) TxManager {
 	return &txManager{db: db}
 }
 
+// WithinTx begins a *sql.Tx, runs fn against it, and commits if fn returns
+// nil or rolls back otherwise. *sql.Tx already satisfies Querier's method
+// set (ExecContext/QueryContext/QueryRowContext), so it's passed straight
+// through with no adapter.
+//
+// This is a short-lived, per-call transaction — never a long-lived one held
+// across an entire RunPayroll batch. Each SaveEntry call gets its own
+// WithinTx, so each employee's write is an independently durable commit
+// point: a crash mid-run leaves already-processed entries durably
+// persisted, not rolled back together with the rest of the batch (see
+// readme.md's Durability NFR).
 func (m *txManager) WithinTx(ctx context.Context, fn func(q Querier) error) error {
-	// TODO(3c): begin a *sql.Tx, run fn, commit on nil / rollback on error.
-	panic("txManager.WithinTx not yet implemented — owned by track 3c")
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
