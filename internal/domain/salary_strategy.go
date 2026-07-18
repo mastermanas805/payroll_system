@@ -39,12 +39,15 @@ type GrossPay struct {
 
 // SalaryContext carries the data a SalaryStrategy needs but cannot fetch
 // itself, since domain/ has zero external imports and can't reach a
-// repository: the resolved Jurisdiction (for payout currency), the
-// ExchangeRate already snapshotted by the caller (PayrollProcessor, via
-// ExchangeRateRepository, looked up as-of the segment), and — only for
-// HourlyContractorStrategy — the employee's Timesheet for the period. Timesheet
-// is nil when irrelevant to the strategy (FullTimeSalaried, Intern).
+// repository: the full PayPeriod (segment alone doesn't tell a strategy how
+// many days are in the whole period, needed as the proration denominator),
+// the resolved Jurisdiction (for payout currency), the ExchangeRate already
+// snapshotted by the caller (PayrollProcessor, via ExchangeRateRepository,
+// looked up as-of the segment), and — only for HourlyContractorStrategy — the
+// employee's Timesheet for the period. Timesheet is nil when irrelevant to
+// the strategy (FullTimeSalaried, Intern).
 type SalaryContext struct {
+	Period       PayPeriod
 	Jurisdiction Jurisdiction
 	Rate         ExchangeRate
 	Timesheet    *Timesheet
