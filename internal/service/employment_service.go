@@ -321,7 +321,22 @@ func (s *employmentService) maybeCreateArrears(ctx context.Context, employeeID s
 	if err != nil {
 		return err
 	}
-	arrearsAmount := delta.MulFraction(remainingDays, periodDays)
+
+	// AnnualSalary is denominated per year, not per period — mirror
+	// FullTimeSalariedStrategy's exact MulFraction(segmentDays, 12*periodDays)
+	// pattern so a $X/year raise prorates against the remaining days of
+	// *one month* of that year, not against the whole annual delta directly
+	// (which would overstate the arrears by roughly 12x). Stipend is already
+	// denominated per period, so the plain remainingDays/periodDays fraction
+	// applies as-is. HourlyRate arrears are an approximation here: a true
+	// hourly retroactive true-up would need actual hours worked in the
+	// remaining days, which isn't tracked at this granularity.
+	var arrearsAmount domain.Money
+	if newComp.Basis == domain.AnnualSalary {
+		arrearsAmount = delta.MulFraction(remainingDays, 12*periodDays)
+	} else {
+		arrearsAmount = delta.MulFraction(remainingDays, periodDays)
+	}
 
 	adjustment := &domain.ArrearsAdjustment{
 		ID:                idgen.New(),

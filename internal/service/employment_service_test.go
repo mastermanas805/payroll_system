@@ -411,12 +411,14 @@ func TestReviseCompensation_CreatesProratedArrearsWhenPeriodRunCompleted(t *test
 		t.Fatalf("expected OriginPeriod %v, got %v", period.Key(), adj.OriginPeriod.Key())
 	}
 
-	// Amount formula, computed by hand:
-	//   delta = 130000 - 100000 = 30000 (minor units)
+	// Amount formula, computed by hand (AnnualSalary basis, so the delta is
+	// prorated against 12*periodDays, matching FullTimeSalariedStrategy's
+	// own MulFraction(segmentDays, 12*periodDays) convention):
+	//   delta = 130000 - 100000 = 30000 (minor units, annual)
 	//   periodDays    = Days(2026-07-01, 2026-08-01) = 31
 	//   remainingDays = Days(2026-07-16, 2026-08-01) = 16
-	//   arrears = round(30000 * 16 / 31) = round(15483.87...) = 15484
-	wantAmount := usd(15484)
+	//   arrears = round(30000 * 16 / (12*31)) = round(1290.32...) = 1290
+	wantAmount := usd(1290)
 	if adj.Amount != wantAmount {
 		t.Fatalf("expected arrears amount %+v, got %+v", wantAmount, adj.Amount)
 	}
