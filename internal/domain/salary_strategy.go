@@ -37,10 +37,23 @@ type GrossPay struct {
 	Amount Money
 }
 
+// SalaryContext carries the data a SalaryStrategy needs but cannot fetch
+// itself, since domain/ has zero external imports and can't reach a
+// repository: the resolved Jurisdiction (for payout currency), the
+// ExchangeRate already snapshotted by the caller (PayrollProcessor, via
+// ExchangeRateRepository, looked up as-of the segment), and — only for
+// HourlyContractorStrategy — the employee's Timesheet for the period. Timesheet
+// is nil when irrelevant to the strategy (FullTimeSalaried, Intern).
+type SalaryContext struct {
+	Jurisdiction Jurisdiction
+	Rate         ExchangeRate
+	Timesheet    *Timesheet
+}
+
 // SalaryStrategy computes gross pay for one EmploymentRecord over one segment
 // of a pay period (Strategy pattern, one implementation per EmployeeType).
 // Implementations convert Compensation's base currency into the segment's
-// Jurisdiction payout currency via a snapshotted ExchangeRate.
+// Jurisdiction payout currency via sctx.Rate.
 type SalaryStrategy interface {
-	ComputeGross(record EmploymentRecord, segment DateRange) (GrossPay, error)
+	ComputeGross(record EmploymentRecord, segment DateRange, sctx SalaryContext) (GrossPay, error)
 }
