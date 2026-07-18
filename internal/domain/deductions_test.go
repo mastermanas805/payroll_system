@@ -16,8 +16,8 @@ func baseJurisdiction() domain.Jurisdiction {
 		ID:             "jur-us",
 		Region:         "US",
 		PayoutCurrency: "USD",
-		Tax:            domain.TaxRule{Bps: 1000},  // 10%
-		PF:             domain.PFRule{Bps: 1200},   // 12%
+		Tax:            domain.TaxRule{Bps: 1000},                 // 10%
+		PF:             domain.PFRule{Bps: 1200},                  // 12%
 		Insurance:      domain.InsuranceRule{Premium: usd(5_000)}, // $50.00 flat
 	}
 }
@@ -101,7 +101,7 @@ func TestInsuranceDeduction_Apply_CurrencyMismatchPropagates(t *testing.T) {
 func TestDeductions_ComputeAgainstGrossNotRunningAmount(t *testing.T) {
 	ctx := baseCtx()
 
-	runningAmountA := ctx.Gross               // 1,000,000 (as if nothing ran before)
+	runningAmountA := ctx.Gross                // 1,000,000 (as if nothing ran before)
 	runningAmountB := usd(1_000_000 - 999_000) // 1,000 (as if something else already deducted heavily)
 
 	for _, component := range []domain.PayComponent{
